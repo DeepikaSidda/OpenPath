@@ -1,0 +1,281 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: OpenPath - AI-powered learning platform
+
+Parameters:
+  TavilyApiKey:
+    Type: String
+    NoEcho: true
+    Description: API key for Tavily web search
+  YouTubeApiKey:
+    Type: String
+    NoEcho: true
+    Description: API key for YouTube Data API v3
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-pro-v1:0
+    Description: Bedrock model ID for AI features
+  SummaryBucketName:
+    Type: String
+    Description: Name for the S3 bucket storing resource summaries
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Architectures:
+      - arm64
+    Timeout: 60
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref OpenPathTable
+        BUCKET_NAME: !Ref SummaryBucket
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+
+Resources:
+  # ---- DynamoDB Table ----
+  OpenPathTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-OpenPathTable'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ---- S3 Bucket ----
+  SummaryBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref SummaryBucketName
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAfter1Day
+            Status: Enabled
+            ExpirationInDays: 1
+
+  # ---- IAM Role for Lambdas ----
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource:
+                  - !GetAtt OpenPathTable.Arn
+                  - !Sub '${OpenPathTable.Arn}/index/*'
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                  - s3:DeleteObject
+                Resource:
+                  - !GetAtt SummaryBucket.Arn
+                  - !Sub '${SummaryBucket.Arn}/*'
+        - PolicyName: BedrockAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: '*'
+
+  # ---- API Gateway ----
+  OpenPathApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Cors:
+        AllowMethods: "'GET,POST,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,x-session-id'"
+        AllowOrigin: "'*'"
+
+  # ---- Lambda Functions ----
+  SearchResourcesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/searchResources.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref OpenPathTable
+          BUCKET_NAME: !Ref SummaryBucket
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          TAVILY_API_KEY: !Ref TavilyApiKey
+          YOUTUBE_API_KEY: !Ref YouTubeApiKey
+      Events:
+        PostSearch:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /search
+            Method: POST
+
+  BuildCourseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/buildCourse.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      Events:
+        PostCourses:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /courses
+            Method: POST
+
+  GenerateQuizFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/generateQuiz.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      Events:
+        PostQuizzes:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /quizzes
+            Method: POST
+
+  ScoreQuizFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/scoreQuiz.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      Events:
+        PostSubmitQuiz:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /quizzes/{quizId}/submit
+            Method: POST
+
+  ChatTutorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/chatTutor.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      Events:
+        PostChat:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /chat
+            Method: POST
+
+  ProgressTrackerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/progressTracker.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 15
+      Events:
+        GetProgress:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /courses/{courseId}/progress
+            Method: GET
+        PostComplete:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /courses/{courseId}/resources/{resourceId}/complete
+            Method: POST
+
+  MyLearningFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/myLearning.handler
+      CodeUri: packages/lambdas/dist/
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 15
+      Events:
+        GetMyLearning:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /my-learning
+            Method: GET
+        PostMyLearning:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /my-learning
+            Method: POST
+        DeleteMyLearning:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OpenPathApi
+            Path: /my-learning
+            Method: DELETE
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub 'https://${OpenPathApi}.execute-api.${AWS::Region}.amazonaws.com/prod/'
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref OpenPathTable
+  BucketName:
+    Description: S3 bucket name for resource summaries
+    Value: !Ref SummaryBucket

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.aws-sam/
+.env
+.env.local
+*.tsbuildinfo
+package-lock.json
+Tech Builders Program/
+samconfig.toml

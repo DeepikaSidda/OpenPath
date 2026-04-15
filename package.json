@@ -1,0 +1,28 @@
+{
+  "name": "openpath",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "packages/lambdas",
+    "packages/frontend"
+  ],
+  "scripts": {
+    "build": "tsc --build",
+    "build:lambdas": "npm run build --workspace=packages/lambdas",
+    "build:frontend": "npm run build --workspace=packages/frontend",
+    "deploy": "sam build && sam deploy",
+    "test": "vitest --run",
+    "test:watch": "vitest",
+    "lint": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.1",
+    "fast-check": "^4.1.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
